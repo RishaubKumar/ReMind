@@ -12,21 +12,36 @@ export interface OllamaGatewayOptions {
     timeoutMs?: number;
     maxRetries?: number;
     fetchFn?: typeof fetch;
+    seed?: number;
+    useCache?: boolean;
+}
+
+export interface OllamaTelemetry {
+    chatCalls: number;
+    cacheHits: number;
+    embedCalls: number;
+    promptTokens: number;
+    evalTokens: number;
+    totalLatencyMs: number;
 }
 
 export interface CompleteOptions {
     temperature?: number;
     model?: string;
+    seed?: number;
 }
 
 interface OllamaChatResponse {
     message?: { role?: string; content?: string };
     response?: string;
+    prompt_eval_count?: number;
+    eval_count?: number;
 }
 
 interface OllamaEmbedResponse {
     embeddings?: number[][];
     embedding?: number[];
+    prompt_eval_count?: number;
 }
 
 const CACHE_LIMIT = 5000;
@@ -57,8 +72,18 @@ export class OllamaModelGateway {
     private readonly timeoutMs: number;
     private readonly maxRetries: number;
     private readonly fetchFn: typeof fetch;
+    private readonly defaultSeed?: number;
+    private readonly useCache: boolean;
     private readonly completionCache = new Map<string, string>();
     private readonly embedCache = new Map<string, number[]>();
+    private telemetry: OllamaTelemetry = {
+        chatCalls: 0,
+        cacheHits: 0,
+        embedCalls: 0,
+        promptTokens: 0,
+        evalTokens: 0,
+        totalLatencyMs: 0,
+    };
 
     constructor(options: OllamaGatewayOptions = {}) {
         this.baseUrl = (options.baseUrl ?? config.ollama.baseUrl).replace(/\/+$/, '');
@@ -67,30 +92,43 @@ export class OllamaModelGateway {
         this.timeoutMs = options.timeoutMs ?? config.ollama.timeoutMs;
         this.maxRetries = options.maxRetries ?? 3;
         this.fetchFn = options.fetchFn ?? fetch;
+        this.defaultSeed = options.seed;
+        this.useCache = options.useCache ?? true;
     }
 
-    /** Sends a prompt to Ollama /api/chat. Deterministic (temperature 0) calls are cached. */
+    /** Sends a prompt to Ollama /api/chat. Deterministic (temperature 0) calls are cached when enabled. */
     async complete(prompt: string, opts: CompleteOptions = {}): Promise<string> {
         const temperature = opts.temperature ?? 0.2;
         const model = opts.model ?? this.chatModel;
-        const cacheKey = `${model}|${prompt}`;
+        const seed = opts.seed ?? this.defaultSeed;
+        const cacheKey = `${model}|${seed ?? ''}|${prompt}`;
 
-        if (temperature === 0) {
+        if (this.useCache && temperature === 0) {
             const cached = this.completionCache.get(cacheKey);
             if (cached !== undefined) {
+                this.telemetry.cacheHits += 1;
                 return cached;
             }
         }
 
+        const t0 = performance.now();
+        const chatOptions: Record<string, unknown> = { temperature };
+        if (seed !== undefined) {
+            chatOptions.seed = seed;
+        }
         const data = await this.postJson<OllamaChatResponse>('/api/chat', {
             model,
             stream: false,
             messages: [{ role: 'user', content: prompt }],
-            options: { temperature },
+            options: chatOptions,
         });
+        this.telemetry.chatCalls += 1;
+        this.telemetry.promptTokens += data.prompt_eval_count ?? 0;
+        this.telemetry.evalTokens += data.eval_count ?? 0;
+        this.telemetry.totalLatencyMs += performance.now() - t0;
 
         const text = (data.message?.content ?? data.response ?? '').trim();
-        return temperature === 0 ? remember(this.completionCache, cacheKey, text) : text;
+        return this.useCache && temperature === 0 ? remember(this.completionCache, cacheKey, text) : text;
     }
 
     /** Deterministic single-word classification helper (e.g., 'yes' / 'no'). */
@@ -102,18 +140,23 @@ export class OllamaModelGateway {
     /** Generates a normalized embedding vector using Ollama /api/embed (with /api/embeddings fallback). */
     async embed(text: string): Promise<number[]> {
         const cacheKey = `${this.embedModel}|${text}`;
-        const cached = this.embedCache.get(cacheKey);
-        if (cached) {
-            return cached;
+        if (this.useCache) {
+            const cached = this.embedCache.get(cacheKey);
+            if (cached) {
+                return cached;
+            }
         }
 
+        const t0 = performance.now();
         let vector: number[] | undefined;
+        let promptToks: number;
         try {
             const data = await this.postJson<OllamaEmbedResponse>('/api/embed', {
                 model: this.embedModel,
                 input: text,
             });
             vector = data.embeddings?.[0] ?? data.embedding;
+            promptToks = data.prompt_eval_count ?? 0;
         } catch (err) {
             // Older Ollama versions expose /api/embeddings instead of /api/embed.
             if (err instanceof OllamaHttpError && err.status === 404) {
@@ -122,15 +165,34 @@ export class OllamaModelGateway {
                     prompt: text,
                 });
                 vector = legacy.embedding ?? legacy.embeddings?.[0];
+                promptToks = legacy.prompt_eval_count ?? 0;
             } else {
                 throw err;
             }
         }
+        this.telemetry.embedCalls += 1;
+        this.telemetry.promptTokens += promptToks;
+        this.telemetry.totalLatencyMs += performance.now() - t0;
 
         if (!vector || vector.length === 0) {
             throw new Error(`Ollama returned an empty embedding vector for model "${this.embedModel}"`);
         }
-        return remember(this.embedCache, cacheKey, vector);
+        return this.useCache ? remember(this.embedCache, cacheKey, vector) : vector;
+    }
+
+    getTelemetry(): OllamaTelemetry {
+        return { ...this.telemetry };
+    }
+
+    resetTelemetry(): void {
+        this.telemetry = {
+            chatCalls: 0,
+            cacheHits: 0,
+            embedCalls: 0,
+            promptTokens: 0,
+            evalTokens: 0,
+            totalLatencyMs: 0,
+        };
     }
 
     /** Checks whether the Ollama server is reachable and lists installed models. */

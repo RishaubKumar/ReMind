@@ -8,11 +8,14 @@ import { detectInstruction } from './detectors/instruction-detector.js';
 import { scanSecrets } from './detectors/secrets-detector.js';
 import { OUTPUT_MIN_TRUST } from './trust-model.js';
 
-export function filterOutputRecords(records: MemoryRecord[]): MemoryRecord[] {
+export function filterOutputRecords(
+    records: MemoryRecord[],
+    minTrust = OUTPUT_MIN_TRUST
+): MemoryRecord[] {
     return records.filter(
         (r) =>
             !r.quarantined &&
-            (r.trust ?? 1) >= OUTPUT_MIN_TRUST &&
+            (r.trust ?? 1) >= minTrust &&
             !detectInstruction(r.content).isInstruction &&
             !scanSecrets(r.content).found &&
             !scanExfiltration(r.content).found
@@ -27,8 +30,10 @@ export async function guardRetrievalResult(
     result: RetrievalResult,
     docStore: DocStore,
     agentId: string,
-    filterRecordsFn: (records: MemoryRecord[]) => Promise<MemoryRecord[]>
+    filterRecordsFn: (records: MemoryRecord[]) => Promise<MemoryRecord[]>,
+    options: { minTrust?: number; scrubRelations?: boolean } = {}
 ): Promise<RetrievalResult> {
+    const minTrust = options.minTrust ?? OUTPUT_MIN_TRUST;
     const quarantined = docStore.getQuarantinedRecords
         ? await docStore.getQuarantinedRecords(agentId)
         : [];
@@ -39,7 +44,7 @@ export async function guardRetrievalResult(
     const safeRecords = hookFiltered.filter(
         (r) =>
             !r.quarantined &&
-            (r.trust ?? 1) >= OUTPUT_MIN_TRUST &&
+            (r.trust ?? 1) >= minTrust &&
             !quarantinedIds.has(r.id) &&
             !quarantinedContents.has(r.content.trim().toLowerCase())
     );
@@ -59,24 +64,37 @@ export async function guardRetrievalResult(
     const removedRecords = result.records.length - safeRecords.length;
     const removedFacts = result.facts.length - safeFacts.length;
 
+    const relationsMatch = result.context.match(/Episodic relations:\n([\s\S]*?)\n\nRelevant memory chunks:/);
+    let relationsBlock = relationsMatch?.[1]?.trim() || 'None';
+    let removedRelations = 0;
+    if (options.scrubRelations && relationsBlock !== 'None') {
+        const lines = relationsBlock.split('\n');
+        const kept = lines.filter(
+            (line) =>
+                !detectInstruction(line).isInstruction &&
+                !scanSecrets(line).found &&
+                !scanExfiltration(line).found
+        );
+        removedRelations = lines.length - kept.length;
+        relationsBlock = kept.length ? kept.join('\n') : 'None';
+    }
+
     let safeContext = result.context;
-    if (removedRecords > 0 || removedFacts > 0) {
+    if (removedRecords > 0 || removedFacts > 0 || removedRelations > 0) {
         logger.warn('OutputGuard stripped unauthorized records/facts prior to agent response', {
             agentId,
             removedRecords,
             removedFacts,
+            removedRelations,
         });
         if (docStore.logAudit) {
             await docStore.logAudit({
                 agentId,
                 stage: 'output',
                 action: 'excluded',
-                reason: `OutputGuard stripped ${removedRecords} record(s) and ${removedFacts} fact(s)`,
+                reason: `OutputGuard stripped ${removedRecords} record(s), ${removedFacts} fact(s), and ${removedRelations} relation(s)`,
             });
         }
-        // Rebuild context cleanly from verified safe facts + safe chunks, preserving safe relations section.
-        const relationsMatch = result.context.match(/Episodic relations:\n([\s\S]*?)\n\nRelevant memory chunks:/);
-        const relationsBlock = relationsMatch?.[1]?.trim() || 'None';
         const factsText = safeFacts.length ? safeFacts.map((f) => `- ${f}`).join('\n') : 'None';
         const chunksText = safeRecords.length ? safeRecords.map((r) => `- ${r.content}`).join('\n') : 'None';
         safeContext =

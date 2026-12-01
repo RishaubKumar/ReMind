@@ -43,7 +43,8 @@ function assembleContext(facts: string[], relations: string, chunks: MemoryRecor
 export class MemoryRetriever {
     constructor(
         private readonly llm: RetrieverLlm = defaultRetrieverLlm,
-        private readonly minTrustFloor: number = DEFAULT_MIN_TRUST
+        private readonly minTrustFloor: number = DEFAULT_MIN_TRUST,
+        private readonly enforceQni: boolean = true
     ) {}
 
     async fetchMemory(
@@ -92,9 +93,10 @@ export class MemoryRetriever {
         const safeChunks: MemoryRecord[] = [];
         for (const candidate of fused) {
             if (
-                candidate.quarantined ||
-                (candidate.trust ?? 1) < this.minTrustFloor ||
-                blockedIds.has(candidate.id)
+                this.enforceQni &&
+                (candidate.quarantined ||
+                    (candidate.trust ?? 1) < this.minTrustFloor ||
+                    blockedIds.has(candidate.id))
             ) {
                 if (stores.doc.logAudit) {
                     await stores.doc.logAudit({

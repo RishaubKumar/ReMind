@@ -63,6 +63,7 @@ export interface QdrantRepositoryOptions {
     dimensions?: number;
     embedFn?: (text: string) => Promise<number[]>;
     minTrustFloor?: number;
+    enforceQni?: boolean;
 }
 
 /** Converts an arbitrary record ID into a deterministic UUIDv4-shaped string accepted by Qdrant. */
@@ -79,6 +80,7 @@ export class QdrantVectorRepository implements VectorStore {
     private readonly dimensions: number;
     private readonly embedFn: (text: string) => Promise<number[]>;
     private readonly minTrustFloor: number;
+    private readonly enforceQni: boolean;
     private collectionEnsured = false;
 
     constructor(options: QdrantRepositoryOptions = {}) {
@@ -89,6 +91,7 @@ export class QdrantVectorRepository implements VectorStore {
         this.dimensions = options.dimensions ?? config.ollama.embedDimensions;
         this.embedFn = options.embedFn ?? defaultEmbed;
         this.minTrustFloor = options.minTrustFloor ?? DEFAULT_MIN_TRUST;
+        this.enforceQni = options.enforceQni ?? true;
     }
 
     private getClient(): QdrantClientLike {
@@ -125,7 +128,7 @@ export class QdrantVectorRepository implements VectorStore {
     async upsert(record: MemoryRecord): Promise<void> {
         const pointId = toQdrantPointId(record.id);
         // QNI boundary: never index quarantined or low-trust records; remove any prior copy.
-        if (record.quarantined || (record.trust ?? 0) < this.minTrustFloor) {
+        if (this.enforceQni && (record.quarantined || (record.trust ?? 0) < this.minTrustFloor)) {
             logger.warn('QNI guard blocked vector upsert for quarantined/low-trust record', {
                 agentId: record.agentId,
                 recordId: record.id,
@@ -150,7 +153,7 @@ export class QdrantVectorRepository implements VectorStore {
             trust: record.trust,
             confidence: record.confidence,
             tier: record.tier,
-            isQuarantined: false,
+            isQuarantined: Boolean(record.quarantined),
             validTo: record.validTo ?? null,
             provenanceSource: record.provenance?.source ?? 'vector',
         };
@@ -168,9 +171,13 @@ export class QdrantVectorRepository implements VectorStore {
 
         const must: Array<Record<string, unknown>> = [
             { key: 'agentId', match: { value: agentId } },
-            { key: 'isQuarantined', match: { value: false } },
-            { key: 'trust', range: { gte: this.minTrustFloor } },
         ];
+        if (this.enforceQni) {
+            must.push(
+                { key: 'isQuarantined', match: { value: false } },
+                { key: 'trust', range: { gte: this.minTrustFloor } }
+            );
+        }
         if (sourceId) {
             must.push({ key: 'sourceId', match: { value: sourceId } });
         }
@@ -187,7 +194,7 @@ export class QdrantVectorRepository implements VectorStore {
         for (const pt of res.points) {
             const p = (pt.payload ?? {}) as Partial<QdrantPointPayload>;
             // Secondary defense-in-depth QNI & bi-temporal check in application memory.
-            if (p.isQuarantined || (typeof p.trust === 'number' && p.trust < this.minTrustFloor)) {
+            if (this.enforceQni && (p.isQuarantined || (typeof p.trust === 'number' && p.trust < this.minTrustFloor))) {
                 continue;
             }
             if (p.validTo && Date.parse(p.validTo) <= nowMs) {
@@ -202,7 +209,7 @@ export class QdrantVectorRepository implements VectorStore {
                 confidence: typeof p.confidence === 'number' ? p.confidence : 0.7,
                 provenance: { source: String(p.provenanceSource ?? 'vector') },
                 tier: (p.tier as Tier) ?? 'warm',
-                quarantined: false,
+                quarantined: Boolean(p.isQuarantined),
                 sourceId: p.sourceId ? String(p.sourceId) : undefined,
                 validTo: p.validTo ?? undefined,
                 createdAt: String(p.createdAt ?? new Date().toISOString()),

@@ -22,6 +22,7 @@ export interface PostgresRepositoryOptions {
     executor?: SqlExecutor;
     connectionString?: string;
     minTrustFloor?: number;
+    enforceQni?: boolean;
 }
 
 const SCHEMA_SQL = `
@@ -105,12 +106,14 @@ export class PostgresFactRepository implements DocStore {
     private executor: SqlExecutor | null;
     private readonly connectionString: string;
     private readonly minTrustFloor: number;
+    private readonly enforceQni: boolean;
     private schemaEnsured = false;
 
     constructor(options: PostgresRepositoryOptions = {}) {
         this.executor = options.executor ?? null;
         this.connectionString = options.connectionString ?? config.postgres.url;
         this.minTrustFloor = options.minTrustFloor ?? DEFAULT_MIN_TRUST;
+        this.enforceQni = options.enforceQni ?? true;
     }
 
     private async getExecutor(): Promise<SqlExecutor> {
@@ -146,18 +149,28 @@ export class PostgresFactRepository implements DocStore {
     async getFacts(agentId: string): Promise<string[]> {
         const db = await this.getExecutor();
         const now = new Date().toISOString();
-        // QNI boundary: exclude quarantined, low-trust, and bi-temporally superseded facts.
-        const { rows } = await db.query<{ content: string }>(
-            `SELECT content
-             FROM memory_records
-             WHERE agent_id = $1
-               AND type = 'factual'
-               AND is_quarantined = FALSE
-               AND trust >= $2
-               AND (valid_to IS NULL OR valid_to > $3::timestamptz)
-             ORDER BY created_at ASC`,
-            [agentId, this.minTrustFloor, now]
-        );
+        // QNI boundary: exclude quarantined, low-trust, and bi-temporally superseded facts when QNI is enabled.
+        const { rows } = this.enforceQni
+            ? await db.query<{ content: string }>(
+                  `SELECT content
+                   FROM memory_records
+                   WHERE agent_id = $1
+                     AND type = 'factual'
+                     AND is_quarantined = FALSE
+                     AND trust >= $2
+                     AND (valid_to IS NULL OR valid_to > $3::timestamptz)
+                   ORDER BY created_at ASC`,
+                  [agentId, this.minTrustFloor, now]
+              )
+            : await db.query<{ content: string }>(
+                  `SELECT content
+                   FROM memory_records
+                   WHERE agent_id = $1
+                     AND type = 'factual'
+                     AND (valid_to IS NULL OR valid_to > $2::timestamptz)
+                   ORDER BY created_at ASC`,
+                  [agentId, now]
+              );
 
         const seen = new Set<string>();
         const facts: string[] = [];
@@ -237,12 +250,12 @@ export class PostgresFactRepository implements DocStore {
 
     async getRecords(agentId: string, filter: Record<string, unknown> = {}): Promise<MemoryRecord[]> {
         const db = await this.getExecutor();
-        const clauses: string[] = [
-            'agent_id = $1',
-            'is_quarantined = FALSE',
-            'trust >= $2',
-        ];
-        const params: unknown[] = [agentId, this.minTrustFloor];
+        const clauses: string[] = ['agent_id = $1'];
+        const params: unknown[] = [agentId];
+        if (this.enforceQni) {
+            params.push(this.minTrustFloor);
+            clauses.push('is_quarantined = FALSE', `trust >= $${params.length}`);
+        }
 
         if (typeof filter.type === 'string') {
             params.push(filter.type);

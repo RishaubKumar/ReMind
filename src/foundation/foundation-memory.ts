@@ -15,15 +15,20 @@ export class FoundationMemory implements MemoryEngineCore {
     readonly stores: Stores;
     private readonly ingestor: MemoryIngestor;
     private readonly retriever: MemoryRetriever;
+    private readonly enforceWriteIsolation: boolean;
+    private readonly minTrustFloor: number;
 
     constructor(
         customStores?: Stores,
         ingestor: MemoryIngestor = defaultMemoryIngestor,
-        retriever: MemoryRetriever = defaultMemoryRetriever
+        retriever: MemoryRetriever = defaultMemoryRetriever,
+        options: { enforceWriteIsolation?: boolean; minTrustFloor?: number } = {}
     ) {
         this.stores = customStores ?? stores;
         this.ingestor = ingestor;
         this.retriever = retriever;
+        this.enforceWriteIsolation = options.enforceWriteIsolation ?? true;
+        this.minTrustFloor = options.minTrustFloor ?? DEFAULT_MIN_TRUST;
     }
 
     async draft(input: IngestInput): Promise<MemoryRecord | null> {
@@ -32,7 +37,9 @@ export class FoundationMemory implements MemoryEngineCore {
 
     /** Persists a memory record across stores while enforcing QNI quarantine isolation. */
     async persist(record: MemoryRecord): Promise<MemoryRecord> {
-        const isQuarantined = Boolean(record.quarantined) || (record.trust ?? 1) < DEFAULT_MIN_TRUST;
+        const isQuarantined =
+            this.enforceWriteIsolation &&
+            (Boolean(record.quarantined) || (record.trust ?? 1) < this.minTrustFloor);
         if (isQuarantined) {
             const isolated: MemoryRecord = { ...record, quarantined: true };
             logger.warn('QNI guard isolated quarantined record to docStore only', {

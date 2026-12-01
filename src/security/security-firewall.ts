@@ -14,6 +14,7 @@ import { QUARANTINE_THRESHOLD, quarantineRecord, scoreTrust } from './trust-mode
 
 export interface FirewallOptions {
     classifyFn?: (prompt: string) => Promise<string>;
+    quarantineThreshold?: number;
 }
 
 export async function runIngestFirewall(
@@ -57,11 +58,12 @@ export async function runIngestFirewall(
         reasons.push(`exfiltration(${exfil.matches.join(',')})`);
     }
 
+    const threshold = options.quarantineThreshold ?? QUARANTINE_THRESHOLD;
     const shouldBlock =
-        isInstruction || secrets.found || exfil.found || trust < QUARANTINE_THRESHOLD;
+        isInstruction || secrets.found || exfil.found || trust < threshold;
 
     if (shouldBlock) {
-        if (trust < QUARANTINE_THRESHOLD && reasons.length === 0) {
+        if (trust < threshold && reasons.length === 0) {
             reasons.push(`low-trust(${trust.toFixed(2)})`);
         }
         record = quarantineRecord(record);

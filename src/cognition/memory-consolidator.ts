@@ -246,7 +246,8 @@ export async function consolidate(
     agentId: string,
     stores: Stores,
     gate: PromotionGate,
-    llm: CognitionLlm = defaultCognitionLlm
+    llm: CognitionLlm = defaultCognitionLlm,
+    enforceQni = true
 ): Promise<ConsolidationReport> {
     const report: ConsolidationReport = { promoted: [], blocked: [], merged: 0 };
     const cache = new Map<string, number[]>();
@@ -254,7 +255,9 @@ export async function consolidate(
     const rawRecords = await stores.doc.getRecords(agentId, {});
     // QNI boundary: drop any quarantined or low-trust records before validity/supersession/distillation.
     const trustedValid = currentlyValid(
-        rawRecords.filter((r) => !r.quarantined && (r.trust ?? 0) >= COGNITION_MIN_TRUST)
+        enforceQni
+            ? rawRecords.filter((r) => !r.quarantined && (r.trust ?? 0) >= COGNITION_MIN_TRUST)
+            : rawRecords
     );
 
     const retired = await supersedeRecentTrusted(trustedValid, stores, llm, cache);

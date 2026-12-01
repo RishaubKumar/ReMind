@@ -29,10 +29,16 @@ export interface MemoryAPI {
 export class MemoryEngine implements MemoryAPI {
     private readonly layers: EngineLayers;
     private readonly queues: Queues;
+    private readonly outputGuardOptions: { minTrust?: number; scrubRelations?: boolean };
 
-    constructor(layers: EngineLayers, queues?: Queues) {
+    constructor(
+        layers: EngineLayers,
+        queues?: Queues,
+        outputGuardOptions: { minTrust?: number; scrubRelations?: boolean } = {}
+    ) {
         this.layers = layers;
         this.queues = queues ?? createQueues();
+        this.outputGuardOptions = outputGuardOptions;
         registerAllJobHandlers(this.queues, this.layers);
     }
 
@@ -49,7 +55,8 @@ export class MemoryEngine implements MemoryAPI {
             result,
             this.layers.stores.doc,
             agentId,
-            (records) => this.layers.guard.onOutput(records)
+            (records) => this.layers.guard.onOutput(records),
+            this.outputGuardOptions
         );
     }
 

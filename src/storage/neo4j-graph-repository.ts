@@ -24,6 +24,7 @@ export interface Neo4jRepositoryOptions {
     password?: string;
     database?: string;
     minTrustFloor?: number;
+    enforceQni?: boolean;
 }
 
 class DriverRunner implements Neo4jRunner {
@@ -58,6 +59,7 @@ export class Neo4jGraphRepository implements GraphStore {
     private readonly password: string;
     private readonly database: string;
     private readonly minTrustFloor: number;
+    private readonly enforceQni: boolean;
 
     constructor(options: Neo4jRepositoryOptions = {}) {
         this.runner = options.runner ?? null;
@@ -66,6 +68,7 @@ export class Neo4jGraphRepository implements GraphStore {
         this.password = options.password ?? config.neo4j.password;
         this.database = options.database ?? config.neo4j.database;
         this.minTrustFloor = options.minTrustFloor ?? DEFAULT_MIN_TRUST;
+        this.enforceQni = options.enforceQni ?? true;
     }
 
     private getRunner(): Neo4jRunner {
@@ -84,7 +87,7 @@ export class Neo4jGraphRepository implements GraphStore {
         const trust = meta.trust ?? 1;
         const isQuarantined = Boolean(meta.quarantined);
         // QNI boundary: never insert quarantined or low-trust triples into the trusted graph.
-        if (isQuarantined || trust < this.minTrustFloor) {
+        if (this.enforceQni && (isQuarantined || trust < this.minTrustFloor)) {
             logger.warn('QNI guard blocked graph triple write for quarantined/low-trust memory', {
                 agentId,
                 recordId: meta.recordId,
@@ -108,7 +111,7 @@ export class Neo4jGraphRepository implements GraphStore {
                  MERGE (o:Entity { agentId: $agentId, name: $object })
                  MERGE (s)-[r:RELATES { agentId: $agentId, relation: $relation, recordId: $recordId }]->(o)
                  SET r.trust = $trust,
-                     r.isQuarantined = false,
+                     r.isQuarantined = $isQuarantined,
                      r.validTo = $validTo`,
                 {
                     agentId,
@@ -117,6 +120,7 @@ export class Neo4jGraphRepository implements GraphStore {
                     relation: t.relation.trim(),
                     recordId: meta.recordId ?? 'unlinked',
                     trust,
+                    isQuarantined,
                     validTo: meta.validTo ?? null,
                 }
             );
@@ -126,15 +130,23 @@ export class Neo4jGraphRepository implements GraphStore {
     async fetchGraph(agentId: string): Promise<string> {
         const runner = this.getRunner();
         const now = new Date().toISOString();
-        const result = await runner.run(
-            `MATCH (s:Entity { agentId: $agentId })-[r:RELATES]->(o:Entity { agentId: $agentId })
-             WHERE coalesce(r.isQuarantined, false) = false
-               AND coalesce(r.trust, 1.0) >= $minTrust
-               AND (r.validTo IS NULL OR r.validTo > $now)
-             RETURN s.name AS subject, r.relation AS relation, o.name AS object
-             ORDER BY s.name, r.relation, o.name`,
-            { agentId, minTrust: this.minTrustFloor, now }
-        );
+        const result = this.enforceQni
+            ? await runner.run(
+                  `MATCH (s:Entity { agentId: $agentId })-[r:RELATES]->(o:Entity { agentId: $agentId })
+                   WHERE coalesce(r.isQuarantined, false) = false
+                     AND coalesce(r.trust, 1.0) >= $minTrust
+                     AND (r.validTo IS NULL OR r.validTo > $now)
+                   RETURN s.name AS subject, r.relation AS relation, o.name AS object
+                   ORDER BY s.name, r.relation, o.name`,
+                  { agentId, minTrust: this.minTrustFloor, now }
+              )
+            : await runner.run(
+                  `MATCH (s:Entity { agentId: $agentId })-[r:RELATES]->(o:Entity { agentId: $agentId })
+                   WHERE (r.validTo IS NULL OR r.validTo > $now)
+                   RETURN s.name AS subject, r.relation AS relation, o.name AS object
+                   ORDER BY s.name, r.relation, o.name`,
+                  { agentId, now }
+              );
 
         let lines = '';
         for (const row of result.records) {
