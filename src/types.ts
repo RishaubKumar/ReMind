@@ -1,5 +1,6 @@
-// REMind · Frozen Contract
-// Shared types + the three seam interfaces. The only file all four layers import.
+// REMind · Shared Contract & Security Types
+// Defines core memory structures, store interfaces, cognitive layer interfaces,
+// and MemGuard / Quarantine Noninterference (QNI) contracts.
 
 export type MemoryType = 'episodic' | 'factual' | 'short' | 'working' | 'procedural';
 export type Tier = 'hot' | 'warm' | 'cold';
@@ -7,9 +8,10 @@ export type Tier = 'hot' | 'warm' | 'cold';
 export interface Provenance {
     source: string;
     derivedFrom?: string[];
+    sourceId?: string;
 }
 
-/** A knowledge-graph edge extracted from an episodic memory. */
+/** A knowledge-graph edge extracted from a memory record. */
 export interface Triple {
     subject: string;
     relation: string;
@@ -60,13 +62,31 @@ export interface ConsolidationReport {
     merged: number;
 }
 
+export interface GraphTripleMetadata {
+    recordId?: string;
+    trust?: number;
+    quarantined?: boolean;
+    validTo?: string;
+}
+
+export interface QniAuditEntry {
+    agentId: string;
+    recordId?: string;
+    stage: 'ingest' | 'storage' | 'consolidate' | 'supersede' | 'decay' | 'retrieval' | 'output' | 'canary';
+    action: 'quarantined' | 'blocked' | 'excluded' | 'redacted' | 'canary-drift' | 'canary-held';
+    reason: string;
+    details?: Record<string, unknown>;
+    createdAt?: string;
+}
+
 export interface VectorStore {
     upsert(record: MemoryRecord): Promise<void>;
     search(agentId: string, query: string, k?: number, sourceId?: string): Promise<MemoryRecord[]>;
+    delete?(ids: string[]): Promise<void>;
 }
 
 export interface GraphStore {
-    writeTriples(agentId: string, triples: Triple[]): Promise<void>;
+    writeTriples(agentId: string, triples: Triple[], meta?: GraphTripleMetadata): Promise<void>;
     fetchGraph(agentId: string): Promise<string>;
 }
 
@@ -75,6 +95,9 @@ export interface DocStore {
     getFacts(agentId: string): Promise<string[]>;
     saveRecord(record: MemoryRecord): Promise<void>;
     getRecords(agentId: string, filter?: Record<string, unknown>): Promise<MemoryRecord[]>;
+    getQuarantinedRecords?(agentId: string): Promise<MemoryRecord[]>;
+    logAudit?(entry: QniAuditEntry): Promise<void>;
+    getAuditLogs?(agentId: string): Promise<QniAuditEntry[]>;
 }
 
 export interface Stores {

@@ -15,6 +15,6 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true
   },
-  "include": ["src/**/*", "examples/**/*"],
-  "exclude": ["node_modules", "dist", "all stuff"]
+  "include": ["src/**/*", "examples/**/*", "scripts/**/*"],
+  "exclude": ["node_modules", "dist", "all stuff", "tests"]
 }

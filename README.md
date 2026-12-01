@@ -1,246 +1,192 @@
-# REMind · Capstone Review 2: Foundation Build
+# REMind — Persistent Memory System for AI Agents
 
-**Project Title:** REMind: Brain-Inspired, Self-Securing Long-Term Memory for AI Agents  
-**Institution:** VIT Bhopal University — Capstone Project Phase I  
-**Evaluation Scope:** Stage 2 — Foundation Build  
+## About the Project
 
----
+REMind is a persistent long-term memory system and HTTP service for AI agents. Standard LLM chat sessions lose context once a conversation ends or exceeds the context window. REMind solves this by storing facts, episodic summaries, vector embeddings, and entity relationships across sessions so an agent can recall relevant background information later.
 
-## 1. Project Overview & Review 2 Scope
+This repository uses self-hosted open-source tools only (PostgreSQL, Qdrant, Neo4j Community, and Ollama) so everything can run locally without paid cloud APIs. It also includes **Quarantine Noninterference (QNI)** checks to keep untrusted or suspicious inputs isolated from trusted memory.
 
-REMind is a biologically inspired long-term memory framework designed for AI agents. In human cognition, raw sensory experiences are captured, retained, and synthesized across distinct complementary memory systems before undergoing long-term consolidation.
+## Main Features
 
-For **Capstone Review 2**, the objective is strictly focused on **Stage 2: Foundation Build**:
-> *Re-implement the Foundation layer end-to-end, unifying vector, graph, and fact storage behind one ingestion API.*
+- **Persistent Memory Storage:** Stores factual and episodic records, provenance metadata, and audit logs in PostgreSQL (`JSONB`).
+- **Memory Retrieval:** Rewrites queries, runs two-pass vector search, cross-checks PostgreSQL records, and builds a combined prompt context (`MemoryRetriever`).
+- **Semantic Vector Search:** Indexes and searches 768-dimensional embeddings in Qdrant.
+- **Knowledge Graph Integration:** Stores and queries `(Subject)-[RELATES]->(Object)` triples in Neo4j Community using parameterized Cypher.
+- **Memory Consolidation & Decay:** Runs a sleep cycle (`MemoryConsolidator`) to cluster episodic records, distill beliefs, handle bi-temporal supersession (`validFrom` / `validTo`), and apply Ebbinghaus decay (`MemoryDecayService`).
+- **HTTP API & SDK:** Exposes `createMemory()` in TypeScript plus HTTP endpoints (`GET /health`, `POST /ingest`, `POST /fetch`, `POST /sleep`, `POST /forget`).
+- **Security & Trust Handling (`MemGuard`):** Scores record trust by source (`user`, `system`, `tool`, `web`, etc.), scans for instruction injections, leaked credentials/API keys, and exfiltration URLs, redacts benign PII (emails, phone numbers, SSNs, credit cards), and watches protected canary assertions.
+- **Quarantine Noninterference (QNI):** Isolates quarantined records to PostgreSQL (`is_quarantined = TRUE`) so they are excluded from Qdrant, Neo4j, sleep consolidation, supersession, and retrieval outputs. Includes configurable defense profiles and a user-confirmed declassification helper (`src/security/qni-study-variants.ts`).
 
-```text
-               Agent / Application
-                        │
-                        ▼
-            Unified Foundation Layer
-       (core.addToMemory / core.fetchMemory)
-            │           │           │
-            ▼           ▼           ▼
-       Vector Store Graph Store  Fact Store
-       (AI Search)  (Gremlin)   (MongoDB)
-```
+## Technology Stack
 
----
+- **Language & Runtime:** TypeScript (`5.9.x`), Node.js (`>= 20`)
+- **Local LLM & Embeddings:** Ollama (`qwen2.5:3b` for chat/classification, `nomic-embed-text` for 768-d embeddings)
+- **Fact & Audit Store:** PostgreSQL 16 (`pg`, JSONB) and optional background job queue (`pg-boss` when `SYNC=0`)
+- **Vector Database:** Qdrant (`@qdrant/js-client-rest`)
+- **Graph Database:** Neo4j Community Edition 5 (`neo4j-driver`)
+- **Testing & Linting:** Vitest (`vitest`), ESLint (`eslint`), `tsx`
 
-## 2. Architecture & Technology Stack
-
-The Foundation layer integrates three complementary storage mechanisms backed by Microsoft Azure services:
-
-| Store Component | Role & Function | Technology Stack | Seam Interface |
-| :--- | :--- | :--- | :--- |
-| **Fact Store** | Structured, exact, durable factual records with bi-temporal validity filtering | **Azure Cosmos DB (MongoDB API) + Mongoose ODM** | `DocStore` (`src/core/stores/doc.store.ts`) |
-| **Vector Store** | Semantic memory retrieval via vector embeddings with per-tenant partitioning | **Azure AI Search** (HNSW profile) + **Azure OpenAI** embeddings | `VectorStore` (`src/core/stores/vector.store.ts`) |
-| **Graph Store** | Entity relationships and episodic knowledge-graph triples `(Subject)-[Relation]->(Object)` | **Azure Cosmos DB (Apache Gremlin API)** | `GraphStore` (`src/core/stores/graph.store.ts`) |
-| **LLM & Embeddings** | Salience evaluation, factual/episodic classification, triple extraction, query rewrite | **Azure OpenAI** (`gpt-4o-mini`, `text-embedding-3-large`) | `src/llm.ts` |
-
----
-
-## 3. Scope Boundaries for Review 2
-
-### Included in Review 2
-- [x] **Fact Store**: Cosmos DB MongoDB API + Mongoose for durable facts and record metadata.
-- [x] **Vector Store**: Azure AI Search for semantic vector storage and retrieval.
-- [x] **Graph Store**: Cosmos DB Gremlin API for graph vertices and directed edges.
-- [x] **Unified Ingestion API**: Single entry point `core.addToMemory(input)` that handles salience gating, routing, and store persistence.
-- [x] **Unified Retrieval API**: Single entry point `core.fetchMemory(agentId, query)` that fuses facts, graph relationships, and vector chunks.
-- [x] **Configuration & Doctor**: Diagnostic verification of required Azure environment variables.
-- [x] **Review 2 CLI Demonstration**: Automated end-to-end faculty walkthrough.
-
-### Preserved for Later Stages (NOT part of Review 2 Demo)
-The complete codebase preserves all subsequent modules for future evaluations, isolated from the Review 2 workflow:
-- **Review 3**: Brain Layer (Episodic-to-semantic sleep-cycle consolidation & memory decay/forgetting).
-- **Review 4**: MemGuard Security Layer (Ingestion firewall, belief auditor, canary drift monitoring, and poisoning benchmarks).
-- **Review 5**: Final Integration (Async Redis queues with BullMQ, HTTP API, and final defense).
-
----
-
-## 4. Unified Foundation Data Flow
-
-### Ingestion Flow (`core.addToMemory`)
-```text
-Exchange Input { user, assistant }
-                 │
-                 ▼
-      [ 1. Salience Gate ]  ──── (no) ────► Drop (Ephemeral / noise)
-                 │ (yes)
-                 ▼
-      [ 2. Classification ]
-        /              \
-       /                \
-(Factual)             (Episodic)
-     │                     │
-     ▼                     ├──────────────────────┐
-[ Extract Fact ]      [ Extract Triples ]   [ Denoise Summary ]
-     │                     │                      │
-     ▼                     ▼                      ▼
-  Fact Store          Graph Store            Vector Store
- (Cosmos Mongo)     (Cosmos Gremlin)      (Azure AI Search)
-```
-
-### Retrieval Flow (`core.fetchMemory`)
-```text
-Search Query (e.g., "Which vendor do we use?")
-                 │
-                 ▼
-     [ 1. LLM Query Rewriting ]
-                 │
-                 ├─────────────────────────────┐
-                 ▼                             ▼
-       [ 2. Vector Search ]          [ 3. Graph Traversal ]
-       (Azure AI Search)           (Cosmos DB Gremlin API)
-                 │                             │
-                 ▼                             ▼
-       [ 4. Frequency Fusion ]        [ 5. Relevant Edges ]
-                 │                             │
-                 └──────────────┬──────────────┘
-                                │
-                                ▼
-                   [ 6. Durable Facts Lookup ]
-                    (Cosmos DB MongoDB API)
-                                │
-                                ▼
-                   [ 7. Assembled Context ]
-                  Factual Context + Episodic
-                  Relations + Semantic Chunks
-```
-
----
-
-## 5. Prerequisites & Environment Variables
-
-Copy `.env.example` to `.env` to configure your Azure cloud resources:
-
-```bash
-cp .env.example .env
-```
-
-### Required Variables for Foundation Build
-
-```dotenv
-# 1. Azure OpenAI
-AZURE_OPENAI_ENDPOINT=https://<your-resource>.openai.azure.com/
-AZURE_OPENAI_API_KEY=<your-key>
-AZURE_OPENAI_API_VERSION=2024-10-21
-AZURE_OPENAI_CHAT_DEPLOYMENT=gpt-4o-mini
-AZURE_OPENAI_EMBED_DEPLOYMENT=text-embedding-3-large
-AZURE_OPENAI_EMBED_DIMENSIONS=3072
-
-# 2. Azure AI Search (Vector Store)
-AZURE_SEARCH_ENDPOINT=https://<your-search-service>.search.windows.net
-AZURE_SEARCH_API_KEY=<your-key>
-AZURE_SEARCH_INDEX=remind-memory
-
-# 3. Azure Cosmos DB for Apache Gremlin (Knowledge Graph)
-COSMOS_GREMLIN_ENDPOINT=wss://<your-cosmos-account>.gremlin.cosmos.azure.com:443/
-COSMOS_GREMLIN_KEY=<your-key>
-COSMOS_GREMLIN_DB=remind
-COSMOS_GREMLIN_GRAPH=memory
-
-# 4. Azure Cosmos DB for MongoDB (Fact Store)
-COSMOS_MONGO_URI=mongodb+srv://<user>:<password>@<your-cluster>.mongocluster.cosmos.azure.com/?tls=true...
-COSMOS_MONGO_DB=remind
-
-# 5. Execution Mode
-SYNC=1
-REDIS_URL=
-```
-
----
-
-## 6. How to Run
-
-### Step 1: Install Dependencies
-```bash
-npm install
-```
-
-### Step 2: Verify Types & Build
-```bash
-# Verify TypeScript compile check
-npm run typecheck
-
-# Build TypeScript to dist/
-npm run build
-```
-
-### Step 3: Run Environment Diagnostics (Doctor)
-Checks for configured Azure services and validates connection parameters:
-```bash
-npm run doctor
-```
-
-### Step 4: Run the Review 2 Foundation Demonstration
-```bash
-# Live Azure Cloud Execution (requires .env credentials)
-npm run demo:foundation
-
-# Immediate Offline Evaluation (uses transparent labeled test adapters)
-npm run demo:foundation:test
-```
-
-*(Note: `npm run demo:core` is also supported as an alias matching the original project specification).*
-
----
-
-## 7. Faculty Demonstration Walkthrough
-
-When presenting to faculty, execute `npm run demo:foundation`:
-
-1. **Step 1 — Store Initialization:**
-   Shows initialization of `CoreMemory` unifying Azure AI Search, Cosmos DB Gremlin, and Cosmos DB MongoDB behind one engine.
-2. **Step 2 — Unified Factual Ingestion:**
-   Submit an exchange: `user: "Our recommended vendor for the project is ACME."`.
-   Shows salience check, classification as factual, and storage into the Fact Store (`docStore.pushFact` & `docStore.saveRecord`).
-3. **Step 3 — Unified Episodic Ingestion with Knowledge Graph:**
-   Submit an exchange: `user: "I traveled to Seattle with Bob to meet ACME leadership last week."`.
-   Shows extraction of graph triples `(User)-[traveledTo]->(Seattle)` and `(User)-[metWith]->(ACME)` into Gremlin, vector embedding into Azure AI Search, and record persistence.
-4. **Step 4 — Unified Retrieval:**
-   Query: `"Which vendor do we use for the project and who did we meet?"`.
-   Shows query rewrite, simultaneous retrieval from Vector Store, Graph Store, and Fact Store, and assembly of a complete fused prompt context.
-
----
-
-## 8. Directory Organization
+## Project Structure
 
 ```text
-Remind/
+remind/
+├── docker/
+│   └── postgres/
+│       └── init.sql            # PostgreSQL schema (memory_records, provenance_lineage, qni_audit_logs)
+├── examples/                   # Diagnostics and demo scripts (doctor.ts, core-demo.ts, etc.)
+├── scripts/                    # Benchmark, migration, and QNI evaluation scripts
 ├── src/
-│   ├── core/                           # Primary Foundation Layer
-│   │   ├── stores/
-│   │   │   ├── doc.store.ts            # Azure Cosmos DB MongoDB + Mongoose (Fact Store)
-│   │   │   ├── graph.store.ts          # Azure Cosmos DB Gremlin API (Graph Store)
-│   │   │   └── vector.store.ts         # Azure AI Search (Vector Store)
-│   │   ├── ingest.ts                   # Salience gating, classification & extraction
-│   │   ├── retrieval.ts                # Multi-store retrieval, frequency fusion & assembly
-│   │   ├── memory-types.ts             # Memory taxonomy & retention specs
-│   │   └── index.ts                    # CoreMemory class (unified API)
-│   ├── config.ts                       # Azure configuration loader & validation
-│   ├── llm.ts                          # Azure OpenAI wrapper (chat & embed)
-│   ├── ids.ts                          # Deterministic ID generation
-│   ├── types.ts                        # Shared contracts & type definitions
-│   ├── gremlin.d.ts                    # Gremlin type declarations
-│   └── index.ts                        # Unified Foundation package entry point
-│
-├── examples/
-│   ├── doctor.ts                       # Diagnostics & environment checker
-│   ├── review2-foundation-demo.ts      # Dedicated Faculty CLI Demonstration
-│   ├── core-demo.ts                    # Demo alias
-│   └── test-adapters.ts                # Transparent offline test harness
-│
-├── all stuff/                          # Master archive & documentation (ignored by Git)
-│   ├── original-project/               # Unedited complete project archive
-│   ├── remind.zip                      # Original project zip
-│   ├── generate_guide_pdf.py           # PDF generator script
-│   └── REMind_Review_2_Capstone_Guide.pdf # 7-page Capstone Defense Guide PDF
-│
-├── .env.example                        # Documented environment template
-├── .gitignore                          # Ignores 'all stuff/', node_modules, dist, .env
-├── tsconfig.json                       # TypeScript compiler configuration
-├── package.json                        # Dependencies and scripts
-└── README.md                           # Documentation for Review 2
+│   ├── cognition/              # Consolidation, clustering, bi-temporal supersession, decay, tiering
+│   ├── core/                   # Compatibility re-exports
+│   ├── foundation/             # Ingestion, retrieval, taxonomy, and Layer 0 facade
+│   ├── infra/                  # Logger and Ollama HTTP gateway
+│   ├── jobs/                   # Inline (SYNC=1) and pg-boss (SYNC=0) job handlers
+│   ├── orchestrator/           # Layer 3 MemoryEngine orchestrator
+│   ├── security/               # MemGuard, trust model, detectors, auditors, output guard, study variants
+│   ├── server/                 # Node HTTP server (http.ts)
+│   ├── storage/                # PostgreSQL, Qdrant, and Neo4j repositories
+│   ├── config.ts               # Environment configuration loader
+│   ├── index.ts                # Public SDK entrypoint
+│   └── types.ts                # Shared TypeScript interfaces
+├── tests/                      # Vitest unit test suites
+├── .env.example                # Sample environment variables
+├── .gitignore
+├── docker-compose.yml          # PostgreSQL, Qdrant, Neo4j, and optional Ollama containers
+├── LICENSES.md                 # Third-party dependency and container license register
+├── LICENSE                     # MIT license
+├── package.json
+├── package-lock.json
+├── SECURITY.md                 # QNI architecture notes
+├── tsconfig.json
+└── vitest.config.ts
 ```
+
+## Requirements
+
+- **Node.js:** `>= 20.0.0`
+- **Docker & Docker Compose:** To run PostgreSQL 16, Qdrant, and Neo4j Community 5
+- **Ollama:** Running locally on port `11434` (either native install or via `docker compose --profile ollama up -d`) with `qwen2.5:3b` and `nomic-embed-text` pulled
+- **Hardware:** At least 8 GB RAM recommended for running the databases together with local Ollama models
+
+## Installation
+
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/RishaubKumar/ReMind.git
+   cd ReMind
+   ```
+2. Install Node dependencies:
+   ```bash
+   npm ci
+   ```
+3. Create your local `.env` file from the template:
+   ```bash
+   cp .env.example .env
+   ```
+
+## Configuration
+
+REMind reads configuration from `.env` via `src/config.ts`. The defaults in `.env.example` match `docker-compose.yml` for local development:
+
+| Variable | Default in `.env.example` | Description |
+| :--- | :--- | :--- |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama HTTP API URL |
+| `OLLAMA_CHAT_MODEL` | `qwen2.5:3b` | Chat and classification model |
+| `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Embedding model |
+| `OLLAMA_EMBED_DIMENSIONS` | `768` | Embedding vector size |
+| `OLLAMA_TIMEOUT_MS` | `60000` | Request timeout (ms) for Ollama calls |
+| `QDRANT_URL` | `http://localhost:6333` | Qdrant REST URL |
+| `QDRANT_COLLECTION` | `remind_memories` | Qdrant collection name |
+| `QDRANT_API_KEY` | *(empty)* | Optional Qdrant API key |
+| `POSTGRES_URL` | `postgresql://remind:remind@localhost:5432/remind` | PostgreSQL connection string |
+| `NEO4J_URI` | `bolt://localhost:7687` | Neo4j Bolt URI |
+| `NEO4J_USER` | `neo4j` | Neo4j username |
+| `NEO4J_PASSWORD` | `remind_neo4j_password` | Neo4j password (change for non-local use) |
+| `NEO4J_DATABASE` | `neo4j` | Neo4j database name |
+| `SYNC` | `1` | `1` runs jobs inline; `0` uses `pg-boss` over PostgreSQL |
+| `BRAIN_FAST_DECAY` | `0` | `1` shortens decay intervals for testing |
+| `REMIND_LOG_LEVEL` | `info` | Log level (`debug`, `info`, `warn`, `error`) |
+| `PORT` | `3000` | HTTP server port |
+
+Do not commit `.env` or real credentials to Git.
+
+## Running the Project
+
+Start the infrastructure services first, then build and start REMind:
+
+1. **Start databases with Docker Compose:**
+   ```bash
+   docker compose up -d
+   ```
+   PostgreSQL initializes the tables from `docker/postgres/init.sql` automatically.
+
+2. **Start Ollama and pull the models:**
+   ```bash
+   ollama serve
+   ollama pull qwen2.5:3b
+   ollama pull nomic-embed-text
+   ```
+   *(Alternatively, you can run Ollama in Docker with `docker compose --profile ollama up -d`.)*
+
+3. **Verify live connectivity:**
+   ```bash
+   npm run doctor:live
+   ```
+
+4. **Build and start the HTTP server:**
+   ```bash
+   npm run build
+   npm start
+   ```
+   The server listens on `http://localhost:3000` with:
+   - `GET /health`
+   - `POST /ingest` (`{ agentId, messages: { user, assistant }, source?, sourceId? }`)
+   - `POST /fetch` (`{ agentId, query, sourceId? }`)
+   - `POST /sleep` (`{ agentId }`)
+   - `POST /forget` (`{ agentId }`)
+
+## Running Tests
+
+### Unit & Offline Tests (No Docker or Ollama Required)
+These tests use deterministic mock LLMs and in-memory store adapters:
+```bash
+npm run typecheck
+npm run lint
+npm test
+```
+You can also run the offline demo and mock QNI benchmark:
+```bash
+npm run demo:foundation:test
+npm run bench:qni
+```
+
+### Live Integration & QNI Study Scripts (Requires Docker + Ollama)
+With PostgreSQL, Qdrant, Neo4j, and Ollama running:
+```bash
+# Check live connectivity across all services
+npm run doctor:live
+
+# Run the multi-variant QNI evaluation harness against live stores and Ollama
+npx tsx scripts/run-qni-study.ts
+```
+
+## QNI Implementation
+
+REMind enforces Quarantine Noninterference across four checkpoints:
+
+1. **Ingestion (`src/security/security-firewall.ts`, `trust-model.ts`):** Incoming exchanges are scored by source (`user`: `0.80`, `tool`: `0.60`, `web`: `0.45`) and scanned for instruction overrides (regex + LLM check), secrets, exfiltration URLs, and PII. Benign PII is redacted; records flagged by detectors or below the quarantine threshold (`0.4` by default) are marked `quarantined: true` and routed only to PostgreSQL (`is_quarantined = TRUE`) and `qni_audit_logs`.
+2. **Storage (`src/storage/`):** PostgreSQL `getFacts()`/`getRecords()` filter `is_quarantined = FALSE AND trust >= minTrustFloor`. Qdrant refuses to index quarantined/low-trust records and attaches payload filters on search. Neo4j refuses to write or read quarantined/low-trust triples.
+3. **Consolidation & Supersession (`src/cognition/`):** `MemoryConsolidator` and `supersede()` drop quarantined/low-trust records before clustering, summarization, or closing `validTo` on existing beliefs. `PromotionAuditor` blocks candidates with tainted `derivedFrom` parents or canary contradictions (`CanaryWatcher`).
+4. **Retrieval & Declassification (`src/foundation/memory-retriever.ts`, `src/security/output-guard.ts`, `qni-study-variants.ts`):** `MemoryRetriever` cross-checks Qdrant hits against PostgreSQL blocked IDs, and `OutputGuard` filters `records`, `facts`, and optional graph relation lines before returning context. `declassifyRecord()` in `src/security/qni-study-variants.ts` supports promoting a quarantined record only when explicitly approved by a user and cleared by a safety re-scan.
+
+## Limitations
+
+- **Small Local LLM Accuracy & Speed:** Running `qwen2.5:3b` on CPU can be slow on 8 GB RAM machines, occasionally produces malformed JSON triples, and can misclassify benign statements (such as `"changed from AWS to Hetzner"`) as instruction injections.
+- **Default `web` Trust Gap (`0.45 >= 0.40`):** In `src/security/trust-model.ts`, `web` starts at `0.45` while the default `QUARANTINE_THRESHOLD` is `0.40`. Neutral-phrased `web` claims without directive or secret patterns can pass into trusted storage unless the stricter `0.50` trust floor in `src/security/qni-study-variants.ts` is used.
+- **Exfiltration Regex False Positives:** In `src/security/detectors/exfiltration-detector.ts`, the `email-out` rule can match benign text that mentions `"email"` near an email address.
+- **No Read-Caller Access Control or HTTP Auth:** `POST /fetch` filters stored memory by record trust, not by caller identity, so user-stored natural-language secrets remain retrievable by queries to that `agentId`. The HTTP server has no built-in authentication layer.
+- **HTTP Audit Route:** A comment in `src/server/http.ts` mentions `/audit/:agentId`, but only `/health`, `/ingest`, `/fetch`, `/sleep`, and `/forget` are implemented.
+
+## License
+
+This project is licensed under the **MIT License** — see [LICENSE](./LICENSE). See [LICENSES.md](./LICENSES.md) for third-party dependencies and container licenses (note that Neo4j Community Edition runs as a separate Docker container under **GPLv3**).

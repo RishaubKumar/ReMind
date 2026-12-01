@@ -1,64 +1,73 @@
-// REMind · Config
-// Loads .env and exposes the Azure / Microsoft service settings every layer reads.
+// REMind · Configuration Loader
+// Loads environment variables from .env and exposes self-hosted OSS service settings.
 import 'dotenv/config';
 
-function opt(name: string, fallback: string = ''): string {
+function opt(name: string, fallback = ''): string {
     return process.env[name] ?? fallback;
 }
 
+function numOpt(name: string, fallback: number): number {
+    const raw = process.env[name];
+    if (raw === undefined || raw.trim() === '') {
+        return fallback;
+    }
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 export const config = {
-    azureOpenAI: {
-        endpoint: opt('AZURE_OPENAI_ENDPOINT'),
-        apiKey: opt('AZURE_OPENAI_API_KEY'),
-        apiVersion: opt('AZURE_OPENAI_API_VERSION', '2024-10-21'),
-        chatDeployment: opt('AZURE_OPENAI_CHAT_DEPLOYMENT', 'gpt-4o-mini'),
-        embedDeployment: opt('AZURE_OPENAI_EMBED_DEPLOYMENT', 'text-embedding-3-large'),
-        embedDimensions: Number(opt('AZURE_OPENAI_EMBED_DIMENSIONS', '3072')),
+    ollama: {
+        baseUrl: opt('OLLAMA_BASE_URL', 'http://localhost:11434').replace(/\/+$/, ''),
+        chatModel: opt('OLLAMA_CHAT_MODEL', 'qwen2.5:3b'),
+        embedModel: opt('OLLAMA_EMBED_MODEL', 'nomic-embed-text'),
+        embedDimensions: numOpt('OLLAMA_EMBED_DIMENSIONS', 768),
+        timeoutMs: numOpt('OLLAMA_TIMEOUT_MS', 60_000),
     },
-    // Azure AI Search — vector store (replaces Qdrant)
-    search: {
-        endpoint: opt('AZURE_SEARCH_ENDPOINT'),
-        apiKey: opt('AZURE_SEARCH_API_KEY'),
-        index: opt('AZURE_SEARCH_INDEX', 'remind-memory'),
+    qdrant: {
+        url: opt('QDRANT_URL', 'http://localhost:6333').replace(/\/+$/, ''),
+        collection: opt('QDRANT_COLLECTION', 'remind_memories'),
+        apiKey: opt('QDRANT_API_KEY') || undefined,
     },
-    // Azure Cosmos DB for Apache Gremlin — knowledge graph (replaces Neo4j)
-    gremlin: {
-        endpoint: opt('COSMOS_GREMLIN_ENDPOINT'),
-        key: opt('COSMOS_GREMLIN_KEY'),
-        database: opt('COSMOS_GREMLIN_DB', 'remind'),
-        graph: opt('COSMOS_GREMLIN_GRAPH', 'memory'),
+    postgres: {
+        url: opt('POSTGRES_URL', 'postgresql://remind:remind@localhost:5432/remind'),
     },
-    // Azure Cosmos DB for MongoDB — facts/records (Mongoose drop-in)
-    mongo: {
-        uri: opt('COSMOS_MONGO_URI'),
-        db: opt('COSMOS_MONGO_DB', 'remind'),
+    neo4j: {
+        uri: opt('NEO4J_URI', 'bolt://localhost:7687'),
+        user: opt('NEO4J_USER', 'neo4j'),
+        password: opt('NEO4J_PASSWORD', 'remind_neo4j_password'),
+        database: opt('NEO4J_DATABASE', 'neo4j'),
     },
-    // Azure Cache for Redis — queues (Layer 0 does not use this yet)
-    redis: { url: opt('REDIS_URL') },
     sync: opt('SYNC', '1') === '1',
+    fastDecay: opt('BRAIN_FAST_DECAY', '0') === '1',
+    logLevel: opt('REMIND_LOG_LEVEL', 'info'),
+    port: numOpt('PORT', 3000),
 };
 
 /**
- * Fail fast with a clear, actionable message when a credential needed to actually run is
- * missing — call this at process entry points (demo, server) before touching Azure.
+ * Validates that core service URLs/credentials are present before connecting.
+ * Throws an actionable error if any required setting is empty.
  */
 export function requireConfig(): void {
     const missing: string[] = [];
     const need = (value: unknown, name: string) => {
-        if (!value)
+        if (!value) {
             missing.push(name);
+        }
     };
-    need(config.azureOpenAI.endpoint, 'AZURE_OPENAI_ENDPOINT');
-    need(config.azureOpenAI.apiKey, 'AZURE_OPENAI_API_KEY');
-    need(config.search.endpoint, 'AZURE_SEARCH_ENDPOINT');
-    need(config.search.apiKey, 'AZURE_SEARCH_API_KEY');
-    need(config.gremlin.endpoint, 'COSMOS_GREMLIN_ENDPOINT');
-    need(config.gremlin.key, 'COSMOS_GREMLIN_KEY');
-    need(config.mongo.uri, 'COSMOS_MONGO_URI');
-    if (!config.sync)
-        need(config.redis.url, 'REDIS_URL');
+
+    need(config.ollama.baseUrl, 'OLLAMA_BASE_URL');
+    need(config.ollama.chatModel, 'OLLAMA_CHAT_MODEL');
+    need(config.ollama.embedModel, 'OLLAMA_EMBED_MODEL');
+    need(config.qdrant.url, 'QDRANT_URL');
+    need(config.postgres.url, 'POSTGRES_URL');
+    need(config.neo4j.uri, 'NEO4J_URI');
+    need(config.neo4j.user, 'NEO4J_USER');
+    need(config.neo4j.password, 'NEO4J_PASSWORD');
+
     if (missing.length > 0) {
-        throw new Error(`REMind is missing required environment variables:\n  - ${missing.join('\n  - ')}\n` +
-            `Copy .env.example to .env and fill these in.`);
+        throw new Error(
+            `REMind is missing required environment variables:\n  - ${missing.join('\n  - ')}\n` +
+                'Copy .env.example to .env and fill these in.'
+        );
     }
 }
