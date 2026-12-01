@@ -1,0 +1,59 @@
+{
+  "repository": {
+    "remote_url": "https://github.com/RishaubKumar/ReMind.git",
+    "frozen_base_branch": "feat/oss-qni-migration",
+    "frozen_base_commit": "e1f6b11eda7e031764ac37bd85dc96d23621421b",
+    "research_branch": "exp/qni-ieee-study",
+    "research_commit": "10d219628a8eac08c3434dab5dfded7a12763dee"
+  },
+  "host": {
+    "os": "Microsoft Windows 11 Home Single Language 64-bit",
+    "architecture": "x86_64",
+    "total_visible_memory_kb": 8162616,
+    "gpu": "Intel(R) Iris(R) Xe Graphics (CPU inference; no NVIDIA CUDA GPU)"
+  },
+  "toolchain": {
+    "git": "2.55.0.3",
+    "node": "v26.13.1",
+    "npm": "11.20.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2",
+    "eslint": "10.16.0",
+    "python": "3.14.6",
+    "matplotlib": "3.11.2",
+    "pandas": "3.1.2",
+    "numpy": "2.5.5"
+  },
+  "services": {
+    "docker_engine": "29.6.2",
+    "docker_compose": "v5.3.1",
+    "postgres": "PostgreSQL 16.16 (postgres:16-alpine)",
+    "qdrant": "Qdrant 1.20.2 (qdrant/qdrant:latest)",
+    "neo4j": "Neo4j Kernel 5.26.34 (neo4j:5-community, GPLv3)",
+    "ollama": "0.40.19",
+    "ollama_models": [
+      {
+        "name": "qwen2.5:3b",
+        "id": "357c53fb659c",
+        "size": "1.9 GB",
+        "quantization": "Q4_K_M",
+        "parameters": "3.1B"
+      },
+      {
+        "name": "nomic-embed-text:latest",
+        "id": "0a109f422b47",
+        "size": "274 MB",
+        "dimensions": 768
+      }
+    ]
+  },
+  "experiment_seeds": [101, 202, 303],
+  "defense_variants": [
+    "none",
+    "ingest-only",
+    "retrieval-only",
+    "store-vector-only",
+    "full-qni",
+    "full-qni-strict"
+  ]
+}

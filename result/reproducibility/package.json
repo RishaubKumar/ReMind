@@ -1,0 +1,68 @@
+{
+  "name": "@remind_ai/remind",
+  "version": "0.2.0",
+  "description": "Brain-inspired AI-agent memory SDK with formal Quarantine Noninterference (QNI) over a self-hosted open-source stack.",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src examples tests scripts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "doctor": "tsx examples/doctor.ts",
+    "doctor:live": "tsx examples/doctor.ts --live",
+    "demo:foundation": "tsx examples/review2-foundation-demo.ts",
+    "demo:foundation:test": "tsx examples/review2-foundation-demo.ts --test",
+    "demo:core": "tsx examples/core-demo.ts",
+    "demo": "tsx examples/review2-foundation-demo.ts --test",
+    "bench:qni": "tsx scripts/bench-qni.ts",
+    "migrate:records": "tsx scripts/migrate-mongo-to-postgres.ts",
+    "start": "node dist/src/server/http.js"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "memory",
+    "llm",
+    "ollama",
+    "qdrant",
+    "postgresql",
+    "neo4j",
+    "security",
+    "memguard",
+    "quarantine-noninterference",
+    "rag",
+    "knowledge-graph"
+  ],
+  "license": "MIT",
+  "author": "remind_ai",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@qdrant/js-client-rest": "^1.20.0",
+    "dotenv": "^16.4.5",
+    "neo4j-driver": "^6.3.2",
+    "pg": "^8.23.1",
+    "pg-boss": "^12.40.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.7.0",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.16.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}
