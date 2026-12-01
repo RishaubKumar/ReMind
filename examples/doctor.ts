@@ -1,87 +1,93 @@
-// REMind · Diagnostic Doctor · Review 2: Foundation Build
-// Checks Azure environment variables and tests connectivity to the 3 Foundation stores + Azure OpenAI.
-
+// REMind · Self-Hosted Diagnostics (Doctor)
+// Validates OSS configuration (.env) and optionally tests live service connectivity
+// for Ollama, Qdrant, PostgreSQL, and Neo4j Community.
 import { config } from '../src/config.js';
+import { defaultOllamaGateway } from '../src/infra/ollama-gateway.js';
+import { neo4jGraphRepository } from '../src/storage/neo4j-graph-repository.js';
+import { postgresFactRepository } from '../src/storage/postgres-fact-repository.js';
+import { qdrantVectorRepository } from '../src/storage/qdrant-vector-repository.js';
 
 interface CheckItem {
     name: string;
     group: string;
     value: string | number | undefined;
     description: string;
-    optional?: boolean;
 }
 
 const checks: CheckItem[] = [
-    // Azure OpenAI
-    { name: 'AZURE_OPENAI_ENDPOINT', group: 'Azure OpenAI', value: config.azureOpenAI.endpoint, description: 'Endpoint URL for Azure OpenAI resource' },
-    { name: 'AZURE_OPENAI_API_KEY', group: 'Azure OpenAI', value: config.azureOpenAI.apiKey ? '***[SET]***' : '', description: 'Authentication key for Azure OpenAI' },
-    { name: 'AZURE_OPENAI_CHAT_DEPLOYMENT', group: 'Azure OpenAI', value: config.azureOpenAI.chatDeployment, description: 'Deployment name for chat completions (e.g., gpt-4o-mini)' },
-    { name: 'AZURE_OPENAI_EMBED_DEPLOYMENT', group: 'Azure OpenAI', value: config.azureOpenAI.embedDeployment, description: 'Deployment name for text embeddings (e.g., text-embedding-3-large)' },
-
-    // Azure AI Search (Vector Store)
-    { name: 'AZURE_SEARCH_ENDPOINT', group: 'Vector Store (Azure AI Search)', value: config.search.endpoint, description: 'Endpoint URL for Azure AI Search' },
-    { name: 'AZURE_SEARCH_API_KEY', group: 'Vector Store (Azure AI Search)', value: config.search.apiKey ? '***[SET]***' : '', description: 'Admin key for Azure AI Search' },
-    { name: 'AZURE_SEARCH_INDEX', group: 'Vector Store (Azure AI Search)', value: config.search.index, description: 'Search index name (default: remind-memory)' },
-
-    // Azure Cosmos DB Gremlin (Graph Store)
-    { name: 'COSMOS_GREMLIN_ENDPOINT', group: 'Graph Store (Azure Cosmos DB Gremlin)', value: config.gremlin.endpoint, description: 'Gremlin WebSocket endpoint (wss://...)' },
-    { name: 'COSMOS_GREMLIN_KEY', group: 'Graph Store (Azure Cosmos DB Gremlin)', value: config.gremlin.key ? '***[SET]***' : '', description: 'Cosmos master key for Gremlin API' },
-    { name: 'COSMOS_GREMLIN_DB', group: 'Graph Store (Azure Cosmos DB Gremlin)', value: config.gremlin.database, description: 'Gremlin database name (default: remind)' },
-    { name: 'COSMOS_GREMLIN_GRAPH', group: 'Graph Store (Azure Cosmos DB Gremlin)', value: config.gremlin.graph, description: 'Gremlin graph collection name (default: memory)' },
-
-    // Azure Cosmos DB MongoDB (Fact Store)
-    { name: 'COSMOS_MONGO_URI', group: 'Fact Store (Azure Cosmos DB MongoDB)', value: config.mongo.uri ? '***[SET]***' : '', description: 'MongoDB connection string for Cosmos DB' },
-    { name: 'COSMOS_MONGO_DB', group: 'Fact Store (Azure Cosmos DB MongoDB)', value: config.mongo.db, description: 'Database name for Mongoose (default: remind)' },
-
-    // Execution Mode
-    { name: 'SYNC', group: 'Execution Mode', value: config.sync ? '1 (Inline / In-process)' : '0 (Async Redis)', description: 'Runs Foundation operations synchronously without Redis' },
-    { name: 'REDIS_URL', group: 'Execution Mode', value: config.redis.url || '(not set - inline mode active)', description: 'Optional Redis connection for BullMQ', optional: true },
+    { name: 'OLLAMA_BASE_URL', group: 'Ollama (Local LLM & Embeddings)', value: config.ollama.baseUrl, description: 'Ollama HTTP API URL' },
+    { name: 'OLLAMA_CHAT_MODEL', group: 'Ollama (Local LLM & Embeddings)', value: config.ollama.chatModel, description: 'Local chat model (e.g. qwen2.5:3b)' },
+    { name: 'OLLAMA_EMBED_MODEL', group: 'Ollama (Local LLM & Embeddings)', value: config.ollama.embedModel, description: 'Local embedding model (e.g. nomic-embed-text)' },
+    { name: 'OLLAMA_EMBED_DIMENSIONS', group: 'Ollama (Local LLM & Embeddings)', value: config.ollama.embedDimensions, description: 'Vector dimension size (768 for nomic-embed-text)' },
+    { name: 'QDRANT_URL', group: 'Vector Store (Qdrant)', value: config.qdrant.url, description: 'Qdrant REST API URL' },
+    { name: 'QDRANT_COLLECTION', group: 'Vector Store (Qdrant)', value: config.qdrant.collection, description: 'Qdrant collection name' },
+    { name: 'POSTGRES_URL', group: 'Fact Store & Queue (PostgreSQL)', value: config.postgres.url.replace(/:[^:@]+@/, ':***@'), description: 'PostgreSQL connection string' },
+    { name: 'NEO4J_URI', group: 'Graph Store (Neo4j Community)', value: config.neo4j.uri, description: 'Neo4j Bolt URI' },
+    { name: 'NEO4J_USER', group: 'Graph Store (Neo4j Community)', value: config.neo4j.user, description: 'Neo4j username' },
+    { name: 'SYNC', group: 'Execution Mode', value: config.sync ? '1 (Inline / In-process)' : '0 (pg-boss Persistent Queue)', description: 'Job execution mode' },
 ];
 
 async function main() {
+    const checkConnectivity = process.argv.includes('--live');
+
     console.log('='.repeat(70));
-    console.log('  REMind · Foundation Health & Diagnostics (Doctor)');
-    console.log('  Stage 2: Foundation Build Review');
+    console.log('  REMind · Open-Source Stack Diagnostics (Doctor)');
     console.log('='.repeat(70));
     console.log();
 
-    let missingCount = 0;
     const groups = Array.from(new Set(checks.map((c) => c.group)));
-
     for (const group of groups) {
         console.log(`\x1b[1m[${group}]\x1b[0m`);
-        const groupChecks = checks.filter((c) => c.group === group);
-        for (const item of groupChecks) {
-            const hasValue = Boolean(item.value && item.value !== '(not set - inline mode active)');
-            if (hasValue) {
-                console.log(`  \x1b[32m✔\x1b[0m ${item.name.padEnd(32)} : ${item.value}`);
-            } else if (item.optional) {
-                console.log(`  \x1b[36mℹ\x1b[0m ${item.name.padEnd(32)} : [OPTIONAL] ${item.description}`);
-            } else {
-                console.log(`  \x1b[31m✖\x1b[0m ${item.name.padEnd(32)} : \x1b[31m[NOT CONFIGURED]\x1b[0m (${item.description})`);
-                missingCount++;
-            }
+        for (const item of checks.filter((c) => c.group === group)) {
+            const ok = item.value !== undefined && item.value !== '';
+            const icon = ok ? '\x1b[32m✔\x1b[0m' : '\x1b[31m✖\x1b[0m';
+            console.log(`  ${icon} ${item.name.padEnd(26)} : ${item.value || '[NOT SET]'}`);
         }
         console.log();
     }
 
-    console.log('-'.repeat(70));
-    if (missingCount === 0) {
-        console.log('\x1b[32m✔ All required Azure environment variables are configured in .env!\x1b[0m');
-        console.log('You can run the live demonstration with:');
-        console.log('  npm run demo:foundation');
+    if (checkConnectivity) {
+        console.log('\x1b[1m[Live Connectivity Checks]\x1b[0m');
+        const ollamaStatus = await defaultOllamaGateway.healthCheck();
+        console.log(
+            ollamaStatus.ok
+                ? `  \x1b[32m✔\x1b[0m Ollama reachable (models: ${ollamaStatus.models.join(', ') || 'none pulled yet'})`
+                : `  \x1b[31m✖\x1b[0m Ollama unreachable: ${ollamaStatus.error}`
+        );
+
+        try {
+            await qdrantVectorRepository.ping();
+            console.log('  \x1b[32m✔\x1b[0m Qdrant reachable');
+        } catch (err) {
+            console.log(`  \x1b[31m✖\x1b[0m Qdrant unreachable: ${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        try {
+            await postgresFactRepository.ping();
+            console.log('  \x1b[32m✔\x1b[0m PostgreSQL reachable & schema initialized');
+        } catch (err) {
+            console.log(`  \x1b[31m✖\x1b[0m PostgreSQL unreachable: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+            await postgresFactRepository.close();
+        }
+
+        try {
+            await neo4jGraphRepository.ping();
+            console.log('  \x1b[32m✔\x1b[0m Neo4j Community reachable');
+        } catch (err) {
+            console.log(`  \x1b[31m✖\x1b[0m Neo4j unreachable: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+            await neo4jGraphRepository.close();
+        }
+        console.log();
     } else {
-        console.log(`\x1b[33mNotice: ${missingCount} required variable(s) not yet configured in .env.\x1b[0m`);
-        console.log();
-        console.log('For live demonstration against real Azure cloud services:');
-        console.log('  1. Copy .env.example to .env:  cp .env.example .env');
-        console.log('  2. Fill in your Azure credentials in .env');
-        console.log('  3. Re-run:  npm run doctor');
-        console.log();
-        console.log('For immediate offline pipeline validation without live cloud keys:');
-        console.log('  npm run demo:foundation:test');
+        console.log('Tip: pass --live after starting `docker compose up -d` and Ollama to test live connections.');
     }
+
     console.log('='.repeat(70));
 }
 
-main().catch(console.error);
+main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
